@@ -1,0 +1,35 @@
+# Local Python environments and test/build outputs
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.coverage
+# Installer output, credentials and private infrastructure data
+.env
+.env.*
+!.env.example
+**/gateway.env
+**/owner.env
+**/audit.key
+**/cookie.secret
+**/hosts.json
+**/dispatcher.json
+**/gateway-host.json
+**/agent-profile.json
+**/ingress-plan.json
+**/sshd-match.conf
+**/NEXT-STEPS.txt
+.infra-mcp-setup-*/
+*.pem
+*.p12
+*.pfx
+*.key
+id_rsa
+id_ed25519
+*.sqlite3
+*.db
+.ssh/

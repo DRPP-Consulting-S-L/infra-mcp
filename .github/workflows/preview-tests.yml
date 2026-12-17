@@ -1,0 +1,110 @@
+name: Verify installer preview
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Setup + installer tests / ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build isolated setup package
+        run: python -m pip install --disable-pip-version-check .
+      - name: Compile
+        run: python -m compileall -q src tests
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+  publication-guard:
+    name: Privacy and production release guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scan current source and all fetched Git history
+        run: python scripts/privacy_gate.py --history
+      - name: Check the one-command bootstrap remains disabled
+        shell: bash
+        run: |
+          grep -Fq '@INFRA_MCP_SETUP_WHEEL_URL@' install.sh
+          grep -Fq '@INFRA_MCP_SETUP_WHEEL_SHA256@' install.sh
+          test ! -e .gitmodules
+          test -f RELEASE-GATES.md
+          echo 'Uncertified source preview: bootstrap remains locked'
+
+  runtime-gateway:
+    name: Generic MCP runtime / Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install complete gateway and test dependencies
+        run: python -m pip install --disable-pip-version-check ".[gateway,dev]"
+      - name: Run runtime policy, dispatcher, installer and privacy tests
+        run: python -m pytest -q tests
+      - name: Build, hash and validate private offline wheelhouse
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/infra-mcp-wheels"
+          python -m pip wheel --quiet --disable-pip-version-check             -w "$RUNNER_TEMP/infra-mcp-wheels" ".[gateway]"
+          python scripts/build_offline_manifest.py             --wheelhouse "$RUNNER_TEMP/infra-mcp-wheels"             --runtime infra_mcp-0.9.0rc1-py3-none-any.whl             --output "$RUNNER_TEMP/infra-mcp-manifest.json"
+          python - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          from infra_mcp.linux_gateway_installer import _check_wheelhouse
+          folder=Path(os.environ["RUNNER_TEMP"])
+          manifest=folder/"infra-mcp-manifest.json"
+          digest=hashlib.sha256(manifest.read_bytes()).hexdigest()
+          receipt=_check_wheelhouse(folder/"infra-mcp-wheels",manifest,digest)
+          assert receipt["runtime"]=="infra_mcp-0.9.0rc1-py3-none-any.whl"
+          print("OFFLINE_WHEELHOUSE_VERIFIED",len(receipt["wheels"]))
+          PY
+      - name: Verify complete offline gateway dependency installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/infra-mcp-offline-venv"
+          "$RUNNER_TEMP/infra-mcp-offline-venv/bin/python" -m pip install \
+            --quiet --no-index --no-cache-dir \
+            --find-links "$RUNNER_TEMP/infra-mcp-wheels" \
+            "infra-mcp[gateway]==0.9.0rc1"
+          "$RUNNER_TEMP/infra-mcp-offline-venv/bin/python" -m pip check
+          "$RUNNER_TEMP/infra-mcp-offline-venv/bin/python" - <<'PY'
+          import importlib
+          for name in ("infra_mcp.remote", "infra_mcp.serve", "infra_mcp.oauth",
+                       "infra_mcp.owner_web", "infra_mcp.agent_dispatch"):
+              importlib.import_module(name)
+          print("CLEAN_OFFLINE_GATEWAY_IMPORTS_OK")
+          PY
+      - name: Verify no generic source/history privacy findings
+        run: python scripts/privacy_gate.py --history
